@@ -183,7 +183,7 @@ const invalidateNetlifyProfileCacheTag = inngest.createFunction(
 const retrieveStripeSubscription = inngest.createFunction(
 	{ id: 'stripe/subscription.retrieve' },
 	{ event: 'internal/stripe.subscription.retrieve' },
-	async function ({ event, step }): Promise<Stripe.Subscription> {
+	async function ({ event, step }) {
 		return step.run('stripe/retrieve-subscription', async () => {
 			return stripe.subscriptions.retrieve(event.data.subscriptionId);
 		});
@@ -193,7 +193,7 @@ const retrieveStripeSubscription = inngest.createFunction(
 const retrieveStripeProduct = inngest.createFunction(
 	{ id: 'stripe/product.retrieve' },
 	{ event: 'internal/stripe.product.retrieve' },
-	async function ({ event, step }): Promise<Stripe.Product> {
+	async function ({ event, step }) {
 		return step.run('stripe/retrieve-product', async () => {
 			if (!event.data.productId) {
 				throw new NonRetriableError('No product ID found');
