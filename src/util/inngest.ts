@@ -15,15 +15,12 @@ import { cloudinary } from './cloudinary';
 import { stripe } from './stripe';
 import { readCompletedCheckout } from './read-completed-checkout';
 import { clerk } from './clerk';
+import { readClerkProfile } from './read-clerk-profile';
 import { sendDiscordMessage } from './discord';
 
 type ClerkWebhookUser = {
 	data: {
 		id: string;
-		username: string;
-		first_name: string;
-		last_name: string;
-		profile_image_url: string;
 	};
 };
 
@@ -103,22 +100,29 @@ export const handleClerkUserCreatedOrUpdatedWebhook = inngest.createFunction(
 	{ id: 'clerk/user-created-or-updated' },
 	[{ event: 'clerk/user.created' }, { event: 'clerk/user.updated' }],
 	async ({ event, step }) => {
-		const user_id = event.data.id;
-		const username = event.data.username;
-		const firstName = event.data.first_name;
-		const lastName = event.data.last_name;
-		const name = firstName + ' ' + lastName;
+		const {
+			userId: user_id,
+			username,
+			name,
+			imageUrl,
+			updatedAt,
+		} = await step.run('clerk/read-current-user-profile', () =>
+			readClerkProfile(clerk.users, event.data.id),
+		);
 
-		const checkUser = step.run('check-for-existing-user', async () => {
-			// use Clerk ID to look for an existing user in Sanity
-			return getPersonByClerkId({ user_id });
-		});
+		const checkUser = step.run(
+			'sanity/find-user-from-clerk-profile',
+			async () => {
+				// use Clerk ID to look for an existing user in Sanity
+				return getPersonByClerkId({ user_id });
+			},
+		);
 
 		const uploadPhoto = step.run(
-			'cloudinary/update-user-profile-photo',
+			'cloudinary/upload-current-clerk-profile-photo',
 			async () => {
-				return cloudinary.uploader.upload(event.data.profile_image_url, {
-					public_id: username + '-' + event.ts,
+				return cloudinary.uploader.upload(imageUrl, {
+					public_id: user_id + '-' + updatedAt,
 					folder: 'codetv/people',
 					overwrite: false,
 				});
@@ -128,11 +132,11 @@ export const handleClerkUserCreatedOrUpdatedWebhook = inngest.createFunction(
 		const [user, photo] = await Promise.all([checkUser, uploadPhoto]);
 
 		if (!user) {
-			await step.run('sanity/create-new-user', async () => {
+			await step.run('sanity/create-user-from-clerk-profile', async () => {
 				return createPerson(name, user_id, username, photo);
 			});
 		} else {
-			await step.run('sanity/update-existing-user', async () => {
+			await step.run('sanity/update-user-from-clerk-profile', async () => {
 				return updatePersonFromClerk(user._id, {
 					name,
 					username,
