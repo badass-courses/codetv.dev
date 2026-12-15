@@ -13,6 +13,7 @@ import {
 } from './sanity';
 import { cloudinary } from './cloudinary';
 import { stripe } from './stripe';
+import { readCompletedCheckout } from './read-completed-checkout';
 import { clerk } from './clerk';
 import { sendDiscordMessage } from './discord';
 
@@ -62,14 +63,7 @@ type Events = {
 	};
 	'stripe/checkout.session.completed': {
 		data: {
-			object: {
-				customer: string;
-				metadata: {
-					userId: string;
-				};
-				subscription: string;
-				cancel_at_period_end: boolean;
-			};
+			object: { id: string };
 		};
 	};
 	'stripe/customer.subscription.updated': {
@@ -270,15 +264,27 @@ export const handleStripeSubscriptionCompletedWebhook = inngest.createFunction(
 	{ id: 'stripe/subscription-changed' },
 	{ event: 'stripe/checkout.session.completed' },
 	async ({ event, step }) => {
-		const data = event.data;
-		const userId = data.object.metadata?.userId as string;
+		const { userId, customerId, subscriptionId } = await step.run(
+			'stripe/read-completed-checkout',
+			async () => readCompletedCheckout(stripe, event.data.object?.id),
+		);
 
-		const subscription = await step.invoke('stripe/retrieve-subscription', {
-			function: retrieveStripeSubscription,
-			data: {
-				subscriptionId: data.object.subscription,
+		const subscription = await step.invoke(
+			'stripe/retrieve-checkout-subscription',
+			{
+				function: retrieveStripeSubscription,
+				data: { subscriptionId },
 			},
-		});
+		);
+		const subscriptionCustomerId =
+			typeof subscription.customer === 'string'
+				? subscription.customer
+				: subscription.customer.id;
+		if (subscriptionCustomerId !== customerId) {
+			throw new NonRetriableError(
+				'Checkout customer does not match subscription',
+			);
+		}
 
 		const getStripeProduct = step.invoke('stripe/retrieve-product', {
 			function: retrieveStripeProduct,
@@ -287,17 +293,14 @@ export const handleStripeSubscriptionCompletedWebhook = inngest.createFunction(
 			},
 		});
 
-		const getSanityUser = step.run(
-			'sanity/check-for-existing-user',
-			async () => {
-				return getPersonByClerkId({ user_id: userId });
-			},
-		);
+		const getSanityUser = step.run('sanity/find-checkout-owner', async () => {
+			return getPersonByClerkId({ user_id: userId });
+		});
 
 		const updateStripeMetadata = step.run(
 			'stripe/update-metadata',
 			async () => {
-				return stripe.customers.update(subscription.customer as string, {
+				return stripe.customers.update(customerId, {
 					metadata: {
 						userId: userId,
 					},
@@ -319,7 +322,7 @@ export const handleStripeSubscriptionCompletedWebhook = inngest.createFunction(
 			function: updateClerkUserSubscription,
 			data: {
 				clerkUserId: userId,
-				stripeCustomerId: subscription.customer as string,
+				stripeCustomerId: customerId,
 				subscriptionStatus: subscription.status,
 				productName: product.name,
 			},
@@ -329,7 +332,7 @@ export const handleStripeSubscriptionCompletedWebhook = inngest.createFunction(
 			function: updateSanityPersonSubscription,
 			data: {
 				sanityUserId: user._id,
-				stripeCustomerId: subscription.customer as string,
+				stripeCustomerId: customerId,
 				subscriptionStatus: subscription.status,
 				productName: product.name,
 			},
@@ -340,13 +343,8 @@ export const handleStripeSubscriptionCompletedWebhook = inngest.createFunction(
 			const p = product.name;
 			const s = subscription.status;
 
-			let msg = `New supporter! ${n} joined as a ${p} (${s})`;
-			if (event.data.object.cancel_at_period_end) {
-				msg = `${n} canceled their ${p} subscription`;
-			}
-
 			return sendDiscordMessage({
-				content: msg,
+				content: `New supporter! ${n} joined as a ${p} (${s})`,
 			});
 		});
 
